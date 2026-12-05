@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <hurd.h>
 #include <hurd/signal.h>
+#include <hurd/id.h>
 #include <hurd/threadvar.h>
 #include <setjmp.h>
 #include <thread_state.h>
@@ -113,6 +114,9 @@ retry:
 	     ++p)
 	  __mutex_lock (*p);
       }
+      /* The ids are not in _hurd_fork_locks, but the child needs them
+	 unlocked: its exec takes the lock, after the dtable lock as here.  */
+      __mutex_lock (&_hurd_id.lock);
       __mutex_lock (&_hurd_siglock);
 
       /* Acquire malloc locks.  This needs to come last because fork
@@ -695,6 +699,7 @@ retry:
 
   /* Unlock things we locked before creating the child task.
      They are locked in both the parent and child tasks.  */
+  __mutex_unlock (&_hurd_id.lock);
   {
     void *const *p;
     for (p = symbol_set_first_element (_hurd_fork_locks);
