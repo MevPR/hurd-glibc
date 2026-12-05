@@ -23,16 +23,17 @@ running Debian GNU/Hurd on several CPUs needs the fixes from all three.
 |---|---|
 | [mach-SMP](https://github.com/MevPR/mach-SMP) | GNU Mach kernel (SMP fixes, `smp_pset=default`, tests); investigation notes, tools and test scripts for the whole project; the netdde and rumpkernel patches |
 | [hurd-SMP](https://github.com/MevPR/hurd-SMP) | Hurd libraries and servers (libports, libfshelp, libpager, pflocal, console-client) |
-| **hurd-glibc** (this one) | glibc's Hurd port (fork deadlock; `multiple_threads` for glibc ≤ 2.42) |
+| **hurd-glibc** (this one) | glibc's Hurd port (fork deadlock; ids lock across fork; `multiple_threads` for glibc ≤ 2.42) |
 | [chromium-hurd](https://github.com/MevPR/chromium-hurd) | Chromium for the Hurd, used as the acceptance test: it opens and renders https://www.duckduckgo.com on 2 CPUs |
 
 ## Status
 
 | | |
 |---|---|
-| **Fixes** | 2 patches on current upstream master (branch `main` = `hurd-smp`); the `multiple_threads` one only matters for glibc ≤ 2.42 |
+| **Fixes** | 3 patches on current upstream master (branch `main` = `hurd-smp`); the `multiple_threads` one only matters for glibc ≤ 2.42 |
 | **Tested** | on Debian GNU/Hurd amd64 (glibc 2.41, snapshot 20250807) through equivalent binary patches of `libpthread.so.0.3` and `libc.so.0.3`, with static servers relinked with the same change: a multithreaded malloc test that failed every run on 2 CPUs passes every run, and the full Hurd stress test passes 6 times out of 6.  Not yet tested as a glibc rebuild from these sources. |
 | **Tested on glibc 2.43** | the fork fix, as a binary patch of `libc.so.0.3` of Debian's glibc 2.43-7 (`binpatch.py libc243-fork` in mach-SMP): the first 4 GB boot on 2 CPUs hung in runlevel S without it; with it, about 15 boots on 2 CPUs had no fork hang, and Chromium opens and renders https://www.duckduckgo.com |
+| **ids lock across fork (smp-v1.1)** | tested as a glibc build from this tree (configured `--prefix=/usr`, run through its own `ld.so`) on Debian GNU/Hurd amd64 with 4 CPUs: with [forkid.c](https://github.com/MevPR/mach-SMP/blob/main/smp-dev/stress/forkid.c), 29 of 30 children hung without the fix and none of 1350 with it (2 to 16 threads); Debian's glibc 2.43-7 hangs from the first fork |
 | **Upstream** | prepared for libc-alpha@sourceware.org (Cc bug-hurd@gnu.org), **not yet sent** |
 
 ## What was fixed
@@ -63,6 +64,18 @@ running Debian GNU/Hurd on several CPUs needs the fixes from all three.
   state was read.
   (`hurd: fork: fetch the signal thread state before resuming it`)
 
+- **fork copied the ids lock while another thread held it (smp-v1.1).**
+  `_Fork` takes the locks in `_hurd_fork_locks` and the signal state
+  before copying the address space, but not `_hurd_id.lock`, which
+  `access`, `getuid`, `getgroups`, `posix_spawn` and others take (access
+  even across RPCs to the auth server).  When another thread held it, the
+  child started with it locked and nobody to release it, and its `exec`
+  waited for it forever in `_hurd_exec_paths`.  Chromium's GPU, network
+  and renderer processes stayed in that state in about one start in
+  twenty.  The lock is now taken after the fork locks, in the order
+  `_hurd_exec_paths` uses, and released in parent and child.
+  (`hurd: Lock _hurd_id.lock across fork`)
+
 The investigation is in
 [mach-SMP: smp-dev/notes/hang-fork-suspend.md](https://github.com/MevPR/mach-SMP/blob/main/smp-dev/notes/hang-fork-suspend.md);
 the test program is
@@ -75,7 +88,7 @@ the test program is
 | `upstream` | mirror of sourceware.org/git/glibc.git master |
 | `main` | the fix series + this README |
 | `hurd-smp` | the fix series alone, as prepared for libc-alpha |
-| `hurd-multiple-threads`, `hurd-fork-sigthread` | one fix each, on `upstream` |
+| `hurd-multiple-threads`, `hurd-fork-sigthread`, `hurd-fork-id-lock` | one fix each, on `upstream` |
 
 Work by Magnus Reimann, done together with Claude (an AI model by
 Anthropic).  glibc is free software of the GNU project.
