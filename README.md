@@ -23,17 +23,19 @@ running Debian GNU/Hurd on several CPUs needs the fixes from all three.
 |---|---|
 | [mach-SMP](https://github.com/MevPR/mach-SMP) | GNU Mach kernel (SMP fixes, `smp_pset=default`, tests); investigation notes, tools and test scripts for the whole project; the netdde and rumpkernel patches |
 | [hurd-SMP](https://github.com/MevPR/hurd-SMP) | Hurd libraries and servers (libports, libfshelp, libpager, pflocal, console-client) |
-| **hurd-glibc** (this one) | glibc's Hurd port (fork deadlock; ids lock across fork; `multiple_threads` for glibc ≤ 2.42) |
+| **hurd-glibc** (this one) | glibc's Hurd port (fork deadlock; ids lock and descriptor cells across fork; `multiple_threads` for glibc ≤ 2.42) |
+| [hurd-desktop-utm](https://github.com/MevPR/hurd-desktop-utm) | the desktop image for UTM and QEMU, whose releases ship Debian's glibc rebuilt with these fixes; test and debug tools |
 | [chromium-hurd](https://github.com/MevPR/chromium-hurd) | Chromium for the Hurd, used as the acceptance test: it opens and renders https://www.duckduckgo.com on 2 CPUs |
 
 ## Status
 
 | | |
 |---|---|
-| **Fixes** | 3 patches on current upstream master (branch `main` = `hurd-smp`); the `multiple_threads` one only matters for glibc ≤ 2.42 |
+| **Fixes** | 4 patches on current upstream master (branch `main` = `hurd-smp`); the `multiple_threads` one only matters for glibc ≤ 2.42 |
 | **Tested** | on Debian GNU/Hurd amd64 (glibc 2.41, snapshot 20250807) through equivalent binary patches of `libpthread.so.0.3` and `libc.so.0.3`, with static servers relinked with the same change: a multithreaded malloc test that failed every run on 2 CPUs passes every run, and the full Hurd stress test passes 6 times out of 6.  Not yet tested as a glibc rebuild from these sources. |
 | **Tested on glibc 2.43** | the fork fix, as a binary patch of `libc.so.0.3` of Debian's glibc 2.43-7 (`binpatch.py libc243-fork` in mach-SMP): the first 4 GB boot on 2 CPUs hung in runlevel S without it; with it, about 15 boots on 2 CPUs had no fork hang, and Chromium opens and renders https://www.duckduckgo.com |
 | **ids lock across fork (smp-v1.1)** | tested as a glibc build from this tree (configured `--prefix=/usr`, run through its own `ld.so`) on Debian GNU/Hurd amd64 with 4 CPUs: with [forkid.c](https://github.com/MevPR/mach-SMP/blob/main/smp-dev/stress/forkid.c), 29 of 30 children hung without the fix and none of 1350 with it (2 to 16 threads); Debian's glibc 2.43-7 hangs from the first fork |
+| **descriptor cells across fork (desktop v1.1)** | tested as Debian's glibc 2.43-7 rebuilt with the change (2.43-7+smp2, shipped in [hurd-desktop-utm v1.1](https://github.com/MevPR/hurd-desktop-utm/releases/tag/v1.1)) on Debian GNU/Hurd amd64 with 4 CPUs: with [forkfd.c](https://github.com/MevPR/hurd-desktop-utm/blob/main/tests/forkfd.c), 2 of 500 and 3 of 468 children hung without the fix and none of 2000 with it; Chromium started 309 times in a loop without a child stuck before exec (without the fix, one after 14 starts) |
 | **Upstream** | prepared for libc-alpha@sourceware.org (Cc bug-hurd@gnu.org), **not yet sent** |
 
 ## What was fixed
@@ -76,6 +78,21 @@ running Debian GNU/Hurd on several CPUs needs the fixes from all three.
   `_hurd_exec_paths` uses, and released in parent and child.
   (`hurd: Lock _hurd_id.lock across fork`)
 
+- **fork copied descriptors while another thread held their port cell
+  (desktop v1.1).**  `_Fork` stops the other threads and copies the
+  address space with the dtable lock and the standard port cells taken,
+  but not the port cells of the file descriptors, which every I/O on a
+  descriptor takes briefly without the dtable lock.  A thread stopped
+  inside such a section left the cell locked in the child, whose next
+  `open` waited forever in `_hurd_alloc_fd` (it locks every cell to find
+  a free descriptor).  About one start of the Chromium desktop in 30 to 80
+  had a child stuck that way, without a GPU process.  `_Fork` now locks
+  all descriptor cells before the standard port cells (`_hurd_port2fd`
+  holds a descriptor's cell while it takes the `CTTYID` cell) and
+  releases them in parent and child.
+  (`hurd: Lock the descriptors' port cells across fork`; investigation in
+  [hurd-desktop-utm: docs/fork-fd-cells.md](https://github.com/MevPR/hurd-desktop-utm/blob/main/docs/fork-fd-cells.md))
+
 The investigation is in
 [mach-SMP: smp-dev/notes/hang-fork-suspend.md](https://github.com/MevPR/mach-SMP/blob/main/smp-dev/notes/hang-fork-suspend.md);
 the test program is
@@ -88,7 +105,7 @@ the test program is
 | `upstream` | mirror of sourceware.org/git/glibc.git master |
 | `main` | the fix series + this README |
 | `hurd-smp` | the fix series alone, as prepared for libc-alpha |
-| `hurd-multiple-threads`, `hurd-fork-sigthread`, `hurd-fork-id-lock` | one fix each, on `upstream` |
+| `hurd-multiple-threads`, `hurd-fork-sigthread`, `hurd-fork-id-lock`, `hurd-fork-fd-cells` | one fix each, on `upstream` |
 
 Work by Magnus Reimann, done together with Claude (an AI model by
 Anthropic).  glibc is free software of the GNU project.
